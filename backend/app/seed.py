@@ -21,11 +21,11 @@ def seed_if_empty() -> None:
     )
     conn.execute(
         "INSERT INTO pods(name, image_id, run_state, sidecar, cpu_quota, mem_quota_mb) VALUES (?,?,?,?,?,?)",
-        ("web-a", 1, "已停止", "log-ship", 0.5, 256),
+        ("web-a", 1, "运行中", "log-ship", 0.5, 256),
     )
     conn.execute(
         "INSERT INTO pods(name, image_id, run_state, sidecar, cpu_quota, mem_quota_mb) VALUES (?,?,?,?,?,?)",
-        ("worker-b", 2, "已停止", None, 1.0, 512),
+        ("worker-b", 2, "运行中", None, 1.0, 512),
     )
     conn.execute(
         "INSERT INTO probes(pod_id, color, fail_streak, updated_at) VALUES (?,?,?,?)",

@@ -1,8 +1,11 @@
 from __future__ import annotations
+
 from fastapi import APIRouter
 from pydantic import BaseModel
+
 from app.db import db
 from app.services.common import now_iso, rows
+from app.services.race import shutdown_pod
 
 router = APIRouter(tags=["启停单"])
 
@@ -13,6 +16,15 @@ class OrderIn(BaseModel):
     target_image_id: int | None = None
 
 
+def _action_kind(action: str) -> str:
+    action = (action or "").strip()
+    if action in ("启动", "start", "Start"):
+        return "启动"
+    if action in ("停止", "stop", "Stop", "关停"):
+        return "停止"
+    return action
+
+
 @router.get("/启停单")
 def list_orders():
     with db() as conn:
@@ -21,6 +33,16 @@ def list_orders():
 
 @router.post("/启停单")
 def create_order(body: OrderIn):
+    action_kind = _action_kind(body.action)
+
+    # 关停/探活抢点由关停信封 + 先后栈统一裁决；启动/关停对砸不在本题范围。
+    if action_kind == "停止":
+        try:
+            result = shutdown_pod(body.pod_id)
+        except LookupError:
+            return {"ok": False, "错误": "舱体不存在"}
+        return result
+
     with db() as conn:
         pod = conn.execute("SELECT * FROM pods WHERE id=?", (body.pod_id,)).fetchone()
         if not pod:
@@ -28,8 +50,8 @@ def create_order(body: OrderIn):
         img_id = body.target_image_id or pod["image_id"]
         status = "已受理"
         note = ""
-        action = (body.action or "").strip()
-        if action in ("启动", "start", "Start"):
+        stored = action_kind
+        if action_kind == "启动":
             img = conn.execute("SELECT * FROM images WHERE id=?", (img_id,)).fetchone()
             if not img or img["pull_state"] != "已就绪":
                 status = "失败"
@@ -49,20 +71,9 @@ def create_order(body: OrderIn):
                     )
                     status = "已完成"
                     note = "启动成功"
-        elif action in ("停止", "stop", "Stop"):
-            if pod["run_state"] == "运行中":
-                conn.execute("UPDATE pods SET run_state=? WHERE id=?", ("已停止", body.pod_id))
-                conn.execute(
-                    "UPDATE quotas SET cpu_used=MAX(0, cpu_used-?), mem_used_mb=MAX(0, mem_used_mb-?) WHERE id=1",
-                    (float(pod["cpu_quota"]), int(pod["mem_quota_mb"])),
-                )
-            status = "已完成"
-            note = "停止成功"
         else:
             status = "失败"
-            note = f"未知动作:{action}"
-        # 落库统一中文动作名
-        stored = "启动" if action in ("启动", "start", "Start") else ("停止" if action in ("停止", "stop", "Stop") else action)
+            note = f"未知动作:{body.action}"
         cur = conn.execute(
             "INSERT INTO start_orders(pod_id, action, target_image_id, status, note, created_at) VALUES (?,?,?,?,?,?)",
             (body.pod_id, stored, img_id, status, note, now_iso()),
